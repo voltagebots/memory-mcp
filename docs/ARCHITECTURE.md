@@ -44,6 +44,9 @@ Stdio transport. Registers 7 tools, routes `tools/call` requests, catches errors
 | `search.ts` | `search_memory` |
 | `categories.ts` | `list_categories`, `browse_category` |
 | `consolidate.ts` | `consolidate` |
+| `update.ts` | `update_memory` |
+
+Tools are registered in alphabetical order (goose prompt-cache pattern — stable ordering maximizes provider-side cache hits across calls).
 
 Each tool file exports a schema (for MCP tool registration) and a handler (pure function → JSON string).
 
@@ -65,7 +68,8 @@ memories (
   created_at    INTEGER,            -- epoch ms
   last_accessed INTEGER,            -- epoch ms, updated on recall
   access_count  INTEGER,            -- incremented on recall
-  confidence    REAL                -- 0.0–1.0, caller-assigned
+  confidence    REAL,               -- 0.0–1.0, caller-assigned
+  superseded_by TEXT                -- id of replacing memory; NULL = active fact
 )
 
 memories_fts (FTS5 virtual table)

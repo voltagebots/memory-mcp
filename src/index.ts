@@ -13,20 +13,23 @@ import { searchSchema,     handleSearch     } from './tools/search.js';
 import { listCategoriesSchema, browseCategorySchema,
          handleListCategories, handleBrowseCategory } from './tools/categories.js';
 import { consolidateSchema, handleConsolidate } from './tools/consolidate.js';
+import { updateSchema,     handleUpdate     } from './tools/update.js';
 
 const server = new Server(
-  { name: 'memory-mcp', version: '0.1.0' },
+  { name: 'memory-mcp', version: '0.2.0' },
   { capabilities: { tools: {} } },
 );
 
+// Alphabetical, stable order → maximizes provider-side prompt cache hits (goose pattern)
 const TOOLS = [
-  rememberSchema,
-  recallSchema,
-  forgetSchema,
-  searchSchema,
-  listCategoriesSchema,
   browseCategorySchema,
   consolidateSchema,
+  forgetSchema,
+  listCategoriesSchema,
+  recallSchema,
+  rememberSchema,
+  searchSchema,
+  updateSchema,
 ];
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
@@ -46,6 +49,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       case 'list_categories': result = handleListCategories(a as any);  break;
       case 'browse_category': result = handleBrowseCategory(a as any);  break;
       case 'consolidate':     result = handleConsolidate(a as any);     break;
+      case 'update_memory':   result = handleUpdate(a as any);          break;
       default:
         return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: `Unknown tool: ${name}` }) }], isError: true };
     }

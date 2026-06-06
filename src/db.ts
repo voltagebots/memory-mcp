@@ -11,6 +11,7 @@ export interface Memory {
   last_accessed: number;
   access_count: number;
   confidence: number;
+  superseded_by: string | null; // id of the memory that replaced this one; NULL = active
 }
 
 export interface ScoredMemory extends Memory {
@@ -39,7 +40,8 @@ export function getDb(): DatabaseSync {
       created_at    INTEGER NOT NULL,
       last_accessed INTEGER NOT NULL,
       access_count  INTEGER NOT NULL DEFAULT 0,
-      confidence    REAL    NOT NULL DEFAULT 1.0
+      confidence    REAL    NOT NULL DEFAULT 1.0,
+      superseded_by TEXT    DEFAULT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_memories_user    ON memories(user_id);
@@ -55,7 +57,19 @@ export function getDb(): DatabaseSync {
     );
   `);
 
+  migrate(_db);
   return _db;
+}
+
+// Additive migrations for DBs created before a column existed. SQLite ADD COLUMN
+// is cheap and safe; we check table_info to stay idempotent.
+function migrate(db: DatabaseSync): void {
+  const cols = db.prepare("PRAGMA table_info(memories)").all() as unknown as { name: string }[];
+  const has = (name: string) => cols.some(c => c.name === name);
+
+  if (!has('superseded_by')) {
+    db.exec("ALTER TABLE memories ADD COLUMN superseded_by TEXT DEFAULT NULL");
+  }
 }
 
 export function insertMemory(mem: Memory): Memory {
@@ -63,7 +77,11 @@ export function insertMemory(mem: Memory): Memory {
   db.prepare(`
     INSERT INTO memories (id, user_id, content, category, created_at, last_accessed, access_count, confidence)
     VALUES (:id, :user_id, :content, :category, :created_at, :last_accessed, :access_count, :confidence)
-  `).run(mem as unknown as Record<string, string | number>);
+  `).run({
+    id: mem.id, user_id: mem.user_id, content: mem.content, category: mem.category,
+    created_at: mem.created_at, last_accessed: mem.last_accessed,
+    access_count: mem.access_count, confidence: mem.confidence,
+  });
 
   db.prepare(`
     INSERT INTO memories_fts (id, user_id, content, category)
@@ -71,6 +89,17 @@ export function insertMemory(mem: Memory): Memory {
   `).run({ id: mem.id, user_id: mem.user_id, content: mem.content, category: mem.category });
 
   return mem;
+}
+
+// Supersede oldId with newId: marks old as historical (kept for audit), new is active.
+// This is how conflicts are resolved — the agent calls update_memory when it learns
+// a new fact contradicts an old one. No deletion, full lineage preserved.
+export function supersedeMemory(oldId: string, newId: string): boolean {
+  const db = getDb();
+  const old = db.prepare('SELECT id FROM memories WHERE id = ?').get(oldId) as Memory | undefined;
+  if (!old) return false;
+  db.prepare('UPDATE memories SET superseded_by = ? WHERE id = ?').run(newId, oldId);
+  return true;
 }
 
 export function deleteMemory(id: string): boolean {
@@ -97,29 +126,37 @@ export function touchMemory(id: string): void {
 export function searchMemories(query: string, userId: string, category?: string, limit = 20): ScoredMemory[] {
   const db = getDb();
   const now = Date.now();
-
-  const catFilter = category ? 'AND m.category = ?' : '';
   const ftsQuery = escapeFts(query);
 
+  // Subquery captures BM25 rank before JOIN — rank is a hidden FTS5 column
+  // that returns 0 when accessed through an alias in a JOIN context.
+  // superseded_by IS NULL → active facts only (conflicts resolved away).
   const rows = category
     ? db.prepare(`
-        SELECT m.*, fts.rank AS fts_rank
-        FROM memories_fts fts
-        JOIN memories m ON m.id = fts.id
-        WHERE memories_fts MATCH ?
-          AND fts.user_id = ?
-          AND m.category = ?
-        ORDER BY fts.rank
-        LIMIT ?
-      `).all(ftsQuery, userId, category, limit * 3)
+        SELECT m.*, s.fts_rank
+        FROM memories m
+        JOIN (
+          SELECT id, rank AS fts_rank
+          FROM memories_fts
+          WHERE memories_fts MATCH ?
+            AND user_id = ?
+          ORDER BY rank
+          LIMIT ?
+        ) s ON m.id = s.id
+        WHERE m.category = ? AND m.superseded_by IS NULL
+      `).all(ftsQuery, userId, limit * 3, category)
     : db.prepare(`
-        SELECT m.*, fts.rank AS fts_rank
-        FROM memories_fts fts
-        JOIN memories m ON m.id = fts.id
-        WHERE memories_fts MATCH ?
-          AND fts.user_id = ?
-        ORDER BY fts.rank
-        LIMIT ?
+        SELECT m.*, s.fts_rank
+        FROM memories m
+        JOIN (
+          SELECT id, rank AS fts_rank
+          FROM memories_fts
+          WHERE memories_fts MATCH ?
+            AND user_id = ?
+          ORDER BY rank
+          LIMIT ?
+        ) s ON m.id = s.id
+        WHERE m.superseded_by IS NULL
       `).all(ftsQuery, userId, limit * 3);
 
   const scored: ScoredMemory[] = (rows as unknown as (Memory & { fts_rank: number })[]).map(r => {
@@ -139,16 +176,21 @@ export function listCategories(userId: string): { category: string; count: numbe
   return getDb().prepare(`
     SELECT category, COUNT(*) as count, MAX(last_accessed) as last_updated
     FROM memories
-    WHERE user_id = ?
+    WHERE user_id = ? AND superseded_by IS NULL
     GROUP BY category
     ORDER BY last_updated DESC
   `).all(userId) as unknown as { category: string; count: number; last_updated: number }[];
 }
 
-export function getMemoriesByCategory(userId: string, category: string): Memory[] {
+export function getMemoriesByCategory(userId: string, category: string, includeSuperseded = false): Memory[] {
+  const filter = includeSuperseded ? '' : 'AND superseded_by IS NULL';
   return getDb().prepare(`
-    SELECT * FROM memories WHERE user_id = ? AND category = ? ORDER BY last_accessed DESC
+    SELECT * FROM memories WHERE user_id = ? AND category = ? ${filter} ORDER BY last_accessed DESC
   `).all(userId, category) as unknown as Memory[];
+}
+
+export function getMemory(id: string): Memory | undefined {
+  return getDb().prepare('SELECT * FROM memories WHERE id = ?').get(id) as unknown as Memory | undefined;
 }
 
 export function getStaleMemories(userId: string, olderThanDays: number): Memory[] {

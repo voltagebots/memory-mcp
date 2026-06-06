@@ -10,6 +10,7 @@ Built on `node:sqlite` (built-in Node.js 22+) — no native compilation, no clou
 |---|---|
 | `remember` | Store a fact with optional category + confidence |
 | `recall` | Retrieve relevant memories ranked by relevance × time-decay |
+| `update_memory` | Resolve a conflict — supersede an old fact with a new one (old kept as history) |
 | `forget` | Permanently delete a memory by ID |
 | `search_memory` | Full-text search with optional category filter |
 | `list_categories` | List all categories with counts + last-updated |
@@ -72,7 +73,7 @@ Requires Node.js 22+.
 
 - **Tiered retrieval**: summaries (categories) → atomic facts (recall) → raw content (browse_category)
 - **Time-decay scoring**: recent + frequently accessed memories rank higher
-- **Conflict-safe**: confidence score lets callers flag uncertain facts; `forget` + `remember` replaces stale data
+- **Conflict resolution**: `update_memory` supersedes contradicting facts — old archived as history, only active facts recalled. Solves the "I love my job → I quit" problem
 - **Injection-safe**: Unicode tag block (U+E0000–U+E007F) stripped from all stored content
 - **Multi-user**: all queries scoped by `user_id` (default: `"default"`)
 
@@ -85,8 +86,9 @@ Requires Node.js 22+.
 
 ## Roadmap
 
-- [ ] Fix FTS5 rank in JOIN (score currently returns 0; ordering works, ranking doesn't)
-- [ ] `update_memory` tool for in-place edits
+- [x] FTS5 BM25 ranking (v0.2)
+- [x] `update_memory` — conflict resolution via supersession (v0.2)
+- [x] Alphabetical tool ordering for prompt-cache hits (v0.2)
 - [ ] Nightly consolidation cron mode (`--cron` flag)
 - [ ] Embedding-based fallback when FTS returns no results
 - [ ] `memkit` — Go/Rust REST+gRPC server wrapping this same storage model

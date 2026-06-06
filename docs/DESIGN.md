@@ -44,6 +44,24 @@ SQLite FTS5 supports a `content=` option that reads from a backing table, but it
 
 Cost: two writes per insert instead of one. Acceptable — memory writes are infrequent compared to reads.
 
+### Conflict resolution via supersession
+
+This is the core problem the project exists to solve: when a user says "I love my job" in week 1 and "I quit" in week 2, a naive store returns both and the agent hallucinates a synthesis. Vector similarity makes this *worse* — the two facts embed close together and both get retrieved.
+
+The fix is **supersession, not deletion**. When the agent learns a new fact that contradicts an old one, it calls `update_memory(old_id, new_content)`:
+- A new memory row is inserted (active)
+- The old row's `superseded_by` is set to the new id (archived, not deleted)
+- `recall` and `search_memory` filter to `superseded_by IS NULL` — only active facts surface
+- Full history remains queryable (`browse_category` with `include_superseded`)
+
+Why this design over alternatives:
+
+- **vs. automatic LLM conflict detection on write** — that needs an LLM call per write, doesn't scale, and duplicates judgment the agent is already doing. The agent reading the conversation is the *best-positioned* component to decide "this contradicts that." Keep the tool dumb, let the agent reason. (goose principle.)
+- **vs. hard delete + re-insert** — loses the audit trail. The blog's requirement was to *archive* the old job as history, not erase it. Supersession preserves lineage: you can always answer "where did the user work before?"
+- **vs. an `active` boolean** — `superseded_by` carries strictly more information (which fact replaced it), at the same storage cost.
+
+Cost: one nullable column, one tool, zero LLM calls. Scales to millions of rows.
+
 ### Confidence score
 
 Callers can flag uncertain facts (e.g., inferred preferences, guesses) with `confidence < 1.0`. This flows into the retrieval score — a low-confidence memory ranks lower than a high-confidence one of similar age and relevance.
@@ -75,18 +93,21 @@ Auto-merging memories risks data loss. A "duplicate" might be two facts that loo
 
 ## Known Limitations
 
-1. **FTS5 rank in JOIN returns 0** — BM25 scoring doesn't propagate through the JOIN correctly in SQLite. Recall works (returns correct matches) but ordering is by insertion order, not relevance rank. Fix in v0.2: use subquery to capture rank before join.
+1. **No semantic search** — FTS5 can't find "TypeScript" when the query is "statically typed language". This also means a contradiction can only be *resolved* if the agent retrieves the old fact first; if the query tokens don't overlap, the old fact won't surface for supersession. Mitigation: write specific facts; recall broadly before answering. Long-term fix: opt-in embeddings (v0.3).
 
-2. **No semantic search** — FTS5 can't find "TypeScript" when the query is "statically typed language". Mitigation: write specific facts. Long-term fix: opt-in embeddings.
+2. **Supersession is agent-driven, not automatic** — the system does not detect conflicts on its own; it relies on the agent calling `update_memory`. This is intentional (see Design) but means a careless agent can still accumulate contradictions via plain `remember`. Skill-playbook guidance for the agent mitigates this.
 
-3. **No update tool** — to correct a memory, `forget` the old one and `remember` the new one. A dedicated `update_memory` tool with partial update is v0.2 work.
+3. **node:sqlite is experimental** — promoted to stable in Node.js 24. For Node 22 users, suppress the warning with `--no-warnings` or set `NODE_NO_WARNINGS=1`.
 
-4. **node:sqlite is experimental** — promoted to stable in Node.js 24. For Node 22 users, suppress the warning with `--no-warnings` or set `NODE_NO_WARNINGS=1`.
+## Resolved
+
+- ~~FTS5 rank in JOIN returns 0~~ — fixed in v0.2 via subquery that captures BM25 `rank` before the JOIN.
+- ~~No update tool~~ — `update_memory` added in v0.2 with supersession semantics.
 
 ## Roadmap
 
 | Version | Change |
 |---|---|
-| v0.2 | Fix FTS5 rank; `update_memory` tool; `--cron` consolidation mode |
-| v0.3 | Opt-in embedding fallback (OpenAI / local model); `export` / `import` tools |
+| v0.2 | ✅ FTS5 rank fix; ✅ `update_memory` (supersession); ✅ alphabetical tool ordering for cache |
+| v0.3 | `--cron` consolidation mode; opt-in embedding fallback (OpenAI / local model); `export` / `import` |
 | v1.0 | `memkit` — standalone Go/Rust REST+gRPC server wrapping this storage model; multi-node replication |

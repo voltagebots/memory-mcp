@@ -43,6 +43,7 @@ export function handleRemember(input: RememberInput): string {
     last_accessed: now,
     access_count:  0,
     confidence:    input.confidence ?? 1.0,
+    superseded_by: null,
   });
 
   return JSON.stringify({ ok: true, id: mem.id, category: mem.category });
