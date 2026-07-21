@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> Archived. memory-mcp was the prototype for [memkit](https://github.com/voltagebots/memkit) — a self-hostable memory layer with the same conflict-resolution semantics, as a single Go binary with an MCP surface (`cmd/memkit-mcp`) plus REST, multi-tenancy, and GDPR erasure. The truth-resolution core is extracted at [conflict-lens](https://github.com/voltagebots/conflict-lens). Use those instead; this repo is read-only history.
+
 # memory-mcp
 
 Self-hostable MCP memory server for LLM agents. Persistent, structured, zero external dependencies.
